@@ -29,6 +29,12 @@ on:
         required: false
         default: ''
 
+env:
+  # The release this build publishes, and takes the other repositories' builds
+  # from: `continuous` on main, `beta-build` on the beta branch
+  # (nextbsd/nextbsd#796). The file is the same on both branches.
+  BUILD_RELEASE: ${{ (github.base_ref || github.ref_name) == 'beta' && 'beta-build' || 'continuous' }}
+
 jobs:
   build:
     name: displayserver-support (${{ matrix.arch }})
@@ -44,7 +50,7 @@ jobs:
       # binutils at $CROSS_BINDIR (set by the image), plus meson, ninja, cmake,
       # pkgconf, autotools, python3, perl and bison (nextbsd-toolchain#13).
       # Nothing is apt-installed here.
-      image: ghcr.io/nextbsd/nextbsd-toolchain:${{ matrix.arch }}-${{ inputs.fbsd_sha && format('fbsd-{0}', inputs.fbsd_sha) || 'latest' }}
+      image: ghcr.io/nextbsd/nextbsd-toolchain:${{ matrix.arch }}-${{ inputs.fbsd_sha && format('fbsd-{0}', inputs.fbsd_sha) || (github.base_ref || github.ref_name) == 'beta' && 'beta' || 'latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -64,11 +70,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/sysroot"
-          gh release download continuous \
+          gh release download "$BUILD_RELEASE" \
             --repo nextbsd/nextbsd-freebsd-compat \
             --pattern "nextbsd-base-${{ matrix.arch }}.tar.gz" \
             --output /tmp/base.tar.gz --clobber
-          gh release download continuous \
+          gh release download "$BUILD_RELEASE" \
             --repo nextbsd/nextbsd-userland \
             --pattern "nextbsd-userland-${{ matrix.arch }}.tar.gz" \
             --output /tmp/userland.tar.gz --clobber
@@ -103,7 +109,7 @@ jobs:
   publish:
     needs: build
     # Pushes to main and manual runs from main; never pull requests.
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/beta' && github.event_name == 'workflow_dispatch')) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -116,11 +122,12 @@ jobs:
           mkdir -p out
           find artifacts -name 'nextbsd-displayserver-support-*.tar.gz' -exec cp {} out/ \;
           ls -la out/
-      - name: Publish to continuous release
+      - name: Publish to release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: continuous
-          name: Continuous displayserver-support build
+          tag_name: ${{ env.BUILD_RELEASE }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ env.BUILD_RELEASE == 'beta-build' && 'Beta' || 'Continuous' }} displayserver-support build
           prerelease: true
           fail_on_unmatched_files: true
           files: out/*.tar.gz
